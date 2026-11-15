@@ -5,6 +5,7 @@ These are code-review findings and follow-up ideas, not claims that the current 
 ## Completed
 
 - **Depth-aware SH upsampling.** Final SH interpolation now weights each of its four bilinear probe samples by compatibility with the current pixel's linear depth and that probe's min/max depth interval. The fixed tolerance and the possibility of overlapping intervals are documented in the [implementation overview](./docs/implementation.md).
+- **Diffuse SH construction.** `CombineSH` now cosine-filters its 16 directional radiance bins, fits five world-axis irradiance samples to L0/L1, and uses an orthonormal probe frame with sector directions ordered to match the bitmask bins.
 
 ## Highest priority
 

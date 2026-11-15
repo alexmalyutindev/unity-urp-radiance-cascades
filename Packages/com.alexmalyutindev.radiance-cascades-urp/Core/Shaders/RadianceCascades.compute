@@ -393,16 +393,14 @@ void CombineSH(uint3 id : SV_DispatchThreadID)
     // exactly (1,0,0) / (0,1,0), so no matrices are needed.
     float3 f = normalize(ReconstructPositionVS(probeCenterUV, 1.0f));   // probe view ray, +z forward
     float3 rightC = normalize(float3(1.0f, 0.0f, 0.0f) - f.x * f);
-    float3 upC = normalize(float3(0.0f, 1.0f, 0.0f) - f.y * f);
+    float3 upC = cross(f, rightC);
 
     // CHANGED: near-field hands over to cascade 0 exactly where cascade 0 starts (1 probe spacing, in pixels).
     // Before: [1, 2 * _RayScale] pixels, which leaves a gap when cascade 0 spacing is > 2 pixels.
     float cascade0StartPx = _ScreenSize.x * _NextProbesCount.z * _RayScale;
 
-    half4 sh0 = 0.0f;
-    half4 shX = 0.0f;
-    half4 shY = 0.0f;
-    half4 shZ = 0.0f;
+    float3 binRadiance[16];
+    float3 binDirectionWS[16];
 
     for (int rayId = 0; rayId < 4; rayId++)
     {
@@ -448,25 +446,51 @@ void CombineSH(uint3 id : SV_DispatchThreadID)
             radiance.rgb += mergedRadiance.rgb * radiance.a;
             radiance.a *= mergedRadiance.a;
 
-            // CHANGED: probe-local bin direction -> world.
-            // l: probe-local, +z = towards the camera (sector 0), see GetRayDirectionVS.
+            int binIndex = rayId * 4 + depthSectorId;
             float3 l = GetRayDirectionVS(int2(rayId, depthSectorId), 0);
-            // local -> +z-forward view space: x = right, y = up, towards-camera axis = -f.
             float3 dirC = rightC * l.x + upC * l.y - f * l.z;
-            // +z-forward -> Unity view space (-z forward), then to world.
             float3 rayVS = float3(dirC.x, dirC.y, -dirC.z);
-            float3 rayWS = mul((float3x3)_ViewToWorld, rayVS);
-
-            sh0 += radiance * kSHBasis0;
-            shX += radiance * rayWS.x * kSHBasis1;
-            shY += radiance * rayWS.y * kSHBasis1;
-            shZ += radiance * rayWS.z * kSHBasis1;
+            binRadiance[binIndex] = radiance.rgb;
+            binDirectionWS[binIndex] = normalize(mul((float3x3)_ViewToWorld, rayVS));
         }
     }
 
-    const float binSolidAngle = FOUR_PI / 16.0f;
-    _RadianceSH[coords]                           = sh0 * binSolidAngle;
-    _RadianceSH[coords + int2(_CascadeSize.x, 0)] = shX * binSolidAngle;
-    _RadianceSH[coords + int2(0, _CascadeSize.y)] = shY * binSolidAngle;
-    _RadianceSH[coords + int2(_CascadeSize.xy)]   = shZ * binSolidAngle;
+    static const float3 irradianceDirections[5] =
+    {
+        float3(0.0f, 0.0f, 1.0f),
+        float3(1.0f, 0.0f, 0.0f),
+        float3(-1.0f, 0.0f, 0.0f),
+        float3(0.0f, 1.0f, 0.0f),
+        float3(0.0f, -1.0f, 0.0f)
+    };
+
+    float3 irradiance[5] = {
+        float3(0.0f, 0.0f, 0.0f),
+        float3(0.0f, 0.0f, 0.0f),
+        float3(0.0f, 0.0f, 0.0f),
+        float3(0.0f, 0.0f, 0.0f),
+        float3(0.0f, 0.0f, 0.0f),
+    };
+    const float irradianceScale = (FOUR_PI / 16.0f) / PI;
+    UNITY_UNROLL for (int directionId = 0; directionId < 5; directionId++)
+    {
+        float cosineWeightSum = 0.0f;
+        UNITY_UNROLL for (int binId = 0; binId < 16; binId++)
+        {
+            float cosine = max(0.0f, dot(irradianceDirections[directionId], binDirectionWS[binId]));
+            irradiance[directionId] += binRadiance[binId] * (cosine * irradianceScale);
+            cosineWeightSum += cosine;
+        }
+        irradiance[directionId] /= max(cosineWeightSum * irradianceScale, 1e-6f);
+    }
+
+    float3 shL0 = (irradiance[1] + irradiance[2] + irradiance[3] + irradiance[4]) * 0.25f;
+    float3 shL1X = (irradiance[1] - irradiance[2]) * 0.5f;
+    float3 shL1Y = (irradiance[3] - irradiance[4]) * 0.5f;
+    float3 shL1Z = irradiance[0] - shL0;
+
+    _RadianceSH[coords]                           = float4(shL0 / kSHBasis0, 0.0f);
+    _RadianceSH[coords + int2(_CascadeSize.x, 0)] = float4(shL1X / kSHBasis1, 0.0f);
+    _RadianceSH[coords + int2(0, _CascadeSize.y)] = float4(shL1Y / kSHBasis1, 0.0f);
+    _RadianceSH[coords + int2(_CascadeSize.xy)]   = float4(shL1Z / kSHBasis1, 0.0f);
 }
