@@ -47,7 +47,7 @@ deferred normals + albedo ──────────────────
 - Composition samples `gBuffer[0]` and `gBuffer[2]`, so the current implementation depends on a deferred renderer and the expected G-buffer layout. Accurate G-buffer normal encoding is explicitly noted as requiring a decode path that is not implemented in the composition shader.
 - The depth/color prepasses use the camera target descriptor dimensions, while cascade generation also uses scaled camera dimensions and its own padded sizing formulas. Dynamic resolution, render scaling, odd dimensions, and platform-specific texture behavior need explicit validation.
 - The min/max depth pass has different downsampling paths for Metal/Vulkan versus other graphics APIs. A code comment already flags incorrect values in the non-Metal/non-Vulkan path.
-- The final SH upsample is bilinear. Although the composition shader declares a min/max depth texture, it does not use it to make the SH interpolation depth-aware.
+- The final SH upsample combines bilinear spatial weights with per-probe depth compatibility from mip 0 of the min/max depth texture. A candidate probe is downweighted when its min/max interval does not contain the current pixel's linear eye depth. The depth tolerance is currently fixed at `max(0.01, 2% of surface depth)`; overlapping or overly broad min/max intervals can still blend across an edge.
 - Package metadata and the consuming project currently advertise different Unity/URP baselines: package metadata says Unity 2022.3 / URP 14.0.10; the project manifest resolves URP 17.3.0.
 
 See [NOTES.md](../NOTES.md) for a prioritized list of improvements.

@@ -70,18 +70,53 @@ Shader "Hidden/RadianceCascade/Blit"
                 return LOAD_TEXTURE2D(_BlitTexture, probeId + tileOffset);
             }
 
-            half4 LoadSH(float2 probeContinuous, int2 tileOffset, int2 probeCount)
+            float GetDepthWeight(int2 probeId, float surfaceDepth)
+            {
+                float2 probeDepthRange = LOAD_TEXTURE2D_LOD(_MinMaxDepth, probeId, 0).rg;
+                float depthDifference = max(
+                    max(probeDepthRange.x - surfaceDepth, surfaceDepth - probeDepthRange.y),
+                    0.0f
+                );
+                float depthTolerance = max(0.01f, surfaceDepth * 0.02f);
+                return exp2(-depthDifference / depthTolerance);
+            }
+
+            float4 GetDepthAwareWeights(
+                float2 probeContinuous,
+                int2 probeCount,
+                float surfaceDepth,
+                out int2 baseId
+            )
             {
                 probeContinuous = clamp(probeContinuous, 0.0f, probeCount - 1.0f);
-                int2 baseId = min((int2)floor(probeContinuous), probeCount - 2);
-                float2 f = probeContinuous - baseId;
+                baseId = min((int2)floor(probeContinuous), probeCount - 2);
+                float2 fraction = probeContinuous - baseId;
 
-                half4 a = LoadSHProbe(baseId, tileOffset, probeCount);
-                half4 b = LoadSHProbe(baseId + int2(1, 0), tileOffset, probeCount);
-                half4 c = LoadSHProbe(baseId + int2(0, 1), tileOffset, probeCount);
-                half4 d = LoadSHProbe(baseId + int2(1, 1), tileOffset, probeCount);
+                float4 weights = float4(
+                    (1.0f - fraction.x) * (1.0f - fraction.y),
+                    fraction.x * (1.0f - fraction.y),
+                    (1.0f - fraction.x) * fraction.y,
+                    fraction.x * fraction.y
+                );
+                weights.x *= GetDepthWeight(baseId, surfaceDepth);
+                weights.y *= GetDepthWeight(baseId + int2(1, 0), surfaceDepth);
+                weights.z *= GetDepthWeight(baseId + int2(0, 1), surfaceDepth);
+                weights.w *= GetDepthWeight(baseId + int2(1, 1), surfaceDepth);
 
-                return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+                return weights / max(dot(weights, float4(1.0f, 1.0f, 1.0f, 1.0f)), 1e-6f);
+            }
+
+            half4 LoadSH(
+                int2 baseId,
+                int2 tileOffset,
+                int2 probeCount,
+                float4 weights
+            )
+            {
+                return LoadSHProbe(baseId, tileOffset, probeCount) * weights.x
+                    + LoadSHProbe(baseId + int2(1, 0), tileOffset, probeCount) * weights.y
+                    + LoadSHProbe(baseId + int2(0, 1), tileOffset, probeCount) * weights.z
+                    + LoadSHProbe(baseId + int2(1, 1), tileOffset, probeCount) * weights.w;
             }
 
             half4 Fragment(Varyings input) : SV_TARGET
@@ -94,11 +129,19 @@ Shader "Hidden/RadianceCascade/Blit"
                 int2 probeCount = int2(_NextProbesCount.xy);
                 int2 tileSize = int2(floor(_BlitTexture_TexelSize.zw * 0.5f));
                 float2 probeContinuous = input.texcoord * _NextProbesCount.xy - 0.5f;
+                float surfaceDepth = LinearEyeDepth(SampleSceneDepth(input.texcoord), _ZBufferParams);
+                int2 baseProbeId;
+                float4 probeWeights = GetDepthAwareWeights(
+                    probeContinuous,
+                    probeCount,
+                    surfaceDepth,
+                    baseProbeId
+                );
 
-                half4 sh0 = LoadSH(probeContinuous, int2(0, 0), probeCount) * kSHBasis0;
-                half4 shX = LoadSH(probeContinuous, int2(tileSize.x, 0), probeCount) * kSHBasis1;
-                half4 shY = LoadSH(probeContinuous, int2(0, tileSize.y), probeCount) * kSHBasis1;
-                half4 shZ = LoadSH(probeContinuous, tileSize, probeCount) * kSHBasis1;
+                half4 sh0 = LoadSH(baseProbeId, int2(0, 0), probeCount, probeWeights) * kSHBasis0;
+                half4 shX = LoadSH(baseProbeId, int2(tileSize.x, 0), probeCount, probeWeights) * kSHBasis1;
+                half4 shY = LoadSH(baseProbeId, int2(0, tileSize.y), probeCount, probeWeights) * kSHBasis1;
+                half4 shZ = LoadSH(baseProbeId, tileSize, probeCount, probeWeights) * kSHBasis1;
 
                 // DEBUG: show L0 only. If rings are visible here, they come from the tracing, not from this pass.
                 // return half4(sh0.rgb * gbuffer0.rgb, 0.0h);
